@@ -467,8 +467,14 @@
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
 
     <script>
+      let lastWristX = null;
+      let lastDirection = 0;
+      let waveCount = 0;
+      let lastWaveTime = 0;
+      const WAVE_WINDOW = 1500; // 1.5 seconds
+
       let state = "LOCKED";
-      let holdStart = null;
+      let scanningStart = null;
       let lastSeen = 0;
       let greeted = false;
 
@@ -511,6 +517,13 @@
         ctx.clearRect(0, 0, overlay.width, overlay.height);
 
         if (!results.poseLandmarks) {
+          if (state === "SCANNING") {
+            state = "LOCKED";
+            setLight("red");
+            document.querySelector(".progress-wrap").style.opacity = 0;
+            document.getElementById("progressBar").style.width = "0%";
+          }
+
           if (state === "OPEN" && Date.now() - lastSeen > EXIT_DELAY) {
             state = "LOCKED";
             setLight("red");
@@ -518,12 +531,13 @@
               "Vehicle Passed by";
             document.getElementById("approachText").style.opacity = 1;
           }
+
           return;
         }
         if (!greeted) {
           greeted = true;
           document.getElementById("approachText").innerText =
-            "Raise your right hand to enter Traffic Apps";
+            "Wave your right hand to enter"
           document.getElementById("approachText").style.opacity = 1;
         }
 
@@ -546,44 +560,78 @@
 
         lastSeen = Date.now();
 
-        const rightUp = diffNorm > 0.05;
+        const wrist = lm[16];
+        const shoulder = lm[12]; // right shoulder
+
+        // Only detect wave if hand is above shoulder
+        const handActive = wrist.y < shoulder.y;
+
+        let waveDetected = false;
+
+        if (handActive) {
+          const currentX = wrist.x;
+
+          if (lastWristX !== null) {
+            const dx = currentX - lastWristX;
+
+            const direction = dx > 0.01 ? 1 : dx < -0.01 ? -1 : 0;
+
+            if (direction !== 0 && direction !== lastDirection) {
+              const now = Date.now();
+
+              if (now - lastWaveTime < WAVE_WINDOW) {
+                waveCount++;
+              } else {
+                waveCount = 1;
+              }
+
+              lastWaveTime = now;
+              lastDirection = direction;
+            }
+
+            if (waveCount >= 2) {
+              waveDetected = true;
+              waveCount = 0;
+            }
+          }
+
+          lastWristX = currentX;
+        } else {
+          lastWristX = null;
+          waveCount = 0;
+        }
 
         if (state === "LOCKED") {
-          if (rightUp) {
-            if (!holdStart) holdStart = Date.now();
+          if (waveDetected) {
+            state = "SCANNING";
+            scanningStart = Date.now();
             setLight("yellow");
 
-            const progress = Math.min(
-              100,
-              Math.floor(((Date.now() - holdStart) / HOLD_MS) * 100),
-            );
+            document.getElementById("approachText").innerText =
+              "Intent Detected...";
+            document.getElementById("approachText").style.opacity = 1;
 
-            const text = document.getElementById("approachText");
-            const bar = document.getElementById("progressBar");
-            const wrap = document.querySelector(".progress-wrap");
+            document.querySelector(".progress-wrap").style.opacity = 1;
+          }
+        }
 
-            text.innerText = "Vehicle Approaching...";
-            text.style.opacity = 1;
-            text.style.transform = "translateY(0)";
-            wrap.style.opacity = 1;
+        if (state === "SCANNING") {
+          const progress = Math.min(
+            100,
+            Math.floor(((Date.now() - scanningStart) / HOLD_MS) * 100),
+          );
 
-            bar.style.width = progress + "%";
+          document.getElementById("progressBar").style.width = progress + "%";
 
-            if (Date.now() - holdStart > HOLD_MS) {
-              state = "OPEN";
-              setLight("green");
-              document.getElementById("approachText").innerText =
-                "Access Granted.";
-              document.getElementById("progressBar").style.width = "0%";
-              document.querySelector(".progress-wrap").style.opacity = 0;
-              speak("Cool, Hearty welcome to Traffic Apps");
-            }
-          } else {
-            holdStart = null;
-            document.getElementById("progressBar").style.width = "0%";
-            document.getElementById("approachText").style.opacity = 0;
+          if (Date.now() - scanningStart > HOLD_MS) {
+            state = "OPEN";
+            setLight("green");
+
+            document.getElementById("approachText").innerText =
+              "Access Granted.";
+
             document.querySelector(".progress-wrap").style.opacity = 0;
-            setLight("red");
+            document.getElementById("progressBar").style.width = "0%";
           }
         }
 
@@ -594,7 +642,6 @@
             document.getElementById("approachText").innerText =
               "Locked. Raise hand.";
             document.getElementById("approachText").style.opacity = 1;
-            holdStart = null;
           }
         }
       }
