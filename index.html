@@ -436,7 +436,7 @@
         transform: scaleX(-1);
       }
       #video {
-        opacity: 0.45;
+        opacity: 4.5;
       }
     </style>
   </head>
@@ -462,28 +462,54 @@
       <canvas id="overlay"></canvas>
     </div>
 
+    <button id="resetBtn">Reset</button>
+
     <!-- MediaPipe Classic -->
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
 
-    <script>
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+      import {
+        getDatabase,
+        ref,
+        set,
+      } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+      const firebaseConfig = {
+        apiKey: "AIzaSyCCwztR5plsX2UXyuC0fOsaFZeWYyhrPZs",
+        authDomain: "traffic-head-a7b23.firebaseapp.com",
+        databaseURL:
+          "https://traffic-head-a7b23-default-rtdb.asia-southeast1.firebasedatabase.app",
+        projectId: "traffic-head-a7b23",
+        storageBucket: "traffic-head-a7b23.appspot.com",
+        messagingSenderId: "460131911574",
+        appId: "1:460131911574:web:9f92b2d3f32d3a36383fb7",
+      };
+
+      const app = initializeApp(firebaseConfig);
+      const database = getDatabase(app);
+
       let lastWristX = null;
       let lastDirection = 0;
       let waveCount = 0;
       let lastWaveTime = 0;
-      const WAVE_WINDOW = 1500; // 1.5 seconds
+      const WAVE_WINDOW = 2500; // 1.5 seconds
 
-      let state = "LOCKED";
+      let state = "IDLE";
       let scanningStart = null;
       let lastSeen = 0;
       let greeted = false;
+      let incomingTimer;
 
-      const HOLD_MS = 3700;
+      const HOLD_MS = 3000;
       const EXIT_DELAY = 2000;
 
       const video = document.getElementById("video");
       const overlay = document.getElementById("overlay");
       const ctx = overlay.getContext("2d");
+
+      let waveDetected = false;
 
       function setLight(color) {
         document
@@ -516,65 +542,72 @@
       function onResults(results) {
         ctx.clearRect(0, 0, overlay.width, overlay.height);
 
+        // ---------------------------
+        // PRESENCE CHECK
+        // ---------------------------
         if (!results.poseLandmarks) {
-          if (state === "SCANNING") {
-            state = "LOCKED";
+          if (Date.now() - lastSeen > EXIT_DELAY) {
+            state = "IDLE";
             setLight("red");
+            document.getElementById("approachText").innerText = "";
             document.querySelector(".progress-wrap").style.opacity = 0;
             document.getElementById("progressBar").style.width = "0%";
           }
-
-          if (state === "OPEN" && Date.now() - lastSeen > EXIT_DELAY) {
-            state = "LOCKED";
-            setLight("red");
-            document.getElementById("approachText").innerText =
-              "Vehicle Passed by";
-            document.getElementById("approachText").style.opacity = 1;
-          }
-
           return;
         }
-        if (!greeted) {
-          greeted = true;
-          document.getElementById("approachText").innerText =
-            "Wave your right hand to enter"
-          document.getElementById("approachText").style.opacity = 1;
-        }
-
-        const lm = results.poseLandmarks;
-
-        const nose = lm[0];
-        const rightWrist = lm[16];
-
-        const noseYpx = Math.round(nose.y * overlay.height);
-        const wristYpx = Math.round(rightWrist.y * overlay.height);
-        const diffNorm = nose.y - rightWrist.y;
-
-        // document.getElementById("debug").innerHTML =
-        //   "Wrist Y (px): " +
-        //   wristYpx +
-        //   "<br>Nose Y (px): " +
-        //   noseYpx +
-        //   "<br>Normalized Diff (nose - wrist): " +
-        //   diffNorm.toFixed(3);
 
         lastSeen = Date.now();
 
-        const wrist = lm[16];
-        const shoulder = lm[12]; // right shoulder
+        const lm = results.poseLandmarks;
 
-        // Only detect wave if hand is above shoulder
-        const handActive = wrist.y < shoulder.y;
+        // ---------------------------
+        // VISIBILITY FILTER
+        // ---------------------------
+        const VISIBILITY_THRESHOLD = 0.3;
+        const required = [0, 11, 12, 16]; // nose, shoulders, right wrist
 
+        let humanVisible = true;
+
+        for (const i of required) {
+          if (!lm[i] || lm[i].visibility < VISIBILITY_THRESHOLD) {
+            humanVisible = false;
+            break;
+          }
+        }
+
+        if (!humanVisible) {
+          // Only reset if fully gone for EXIT_DELAY
+          if (Date.now() - lastSeen > EXIT_DELAY) {
+            state = "IDLE";
+            setLight("red");
+            document.getElementById("approachText").innerText = "";
+            document.querySelector(".progress-wrap").style.opacity = 0;
+            document.getElementById("progressBar").style.width = "0%";
+          }
+          // DO NOT return immediately during INCOMING
+          if (state !== "INCOMING") return;
+        }
+
+        // ---------------------------
+        // WAVE DETECTION
+        // ---------------------------
         let waveDetected = false;
+
+        const wrist = lm[16];
+        const shoulder = lm[12];
+
+        const handActive = wrist.y < shoulder.y - 0.02;
 
         if (handActive) {
           const currentX = wrist.x;
 
           if (lastWristX !== null) {
             const dx = currentX - lastWristX;
+            const THRESHOLD = 0.025;
 
-            const direction = dx > 0.01 ? 1 : dx < -0.01 ? -1 : 0;
+            let direction = 0;
+            if (dx > THRESHOLD) direction = 1;
+            if (dx < -THRESHOLD) direction = -1;
 
             if (direction !== 0 && direction !== lastDirection) {
               const now = Date.now();
@@ -592,6 +625,7 @@
             if (waveCount >= 2) {
               waveDetected = true;
               waveCount = 0;
+              lastDirection = 0;
             }
           }
 
@@ -599,50 +633,63 @@
         } else {
           lastWristX = null;
           waveCount = 0;
+          lastDirection = 0;
         }
 
-        if (state === "LOCKED") {
-          if (waveDetected) {
-            state = "SCANNING";
-            scanningStart = Date.now();
-            setLight("yellow");
-
-            document.getElementById("approachText").innerText =
-              "Intent Detected...";
-            document.getElementById("approachText").style.opacity = 1;
-
-            document.querySelector(".progress-wrap").style.opacity = 1;
-          }
-        }
-
-        if (state === "SCANNING") {
-          const progress = Math.min(
-            100,
-            Math.floor(((Date.now() - scanningStart) / HOLD_MS) * 100),
-          );
-
-          document.getElementById("progressBar").style.width = progress + "%";
-
-          if (Date.now() - scanningStart > HOLD_MS) {
-            state = "OPEN";
-            setLight("green");
-
-            document.getElementById("approachText").innerText =
-              "Access Granted.";
-
-            document.querySelector(".progress-wrap").style.opacity = 0;
-            document.getElementById("progressBar").style.width = "0%";
-          }
-        }
-
-        if (state === "OPEN") {
-          if (Date.now() - lastSeen > EXIT_DELAY) {
-            state = "LOCKED";
+        // ---------------------------
+        // STATE MACHINE
+        // ---------------------------
+        switch (state) {
+          case "IDLE":
+            state = "DETECTED";
             setLight("red");
             document.getElementById("approachText").innerText =
-              "Locked. Raise hand.";
+              "Smile and wave your hands";
             document.getElementById("approachText").style.opacity = 1;
-          }
+            break;
+
+          case "DETECTED":
+            if (waveDetected) {
+              state = "INCOMING";
+              scanningStart = Date.now();
+              setLight("yellow");
+
+              const progressBar = document.getElementById("progressBar");
+              const progressWrap = document.querySelector(".progress-wrap");
+
+              document.getElementById("approachText").innerText =
+                "Vehicle Incoming...";
+              progressWrap.style.opacity = 1;
+
+              // Animate progress
+              incomingTimer = setInterval(() => {
+                const elapsed = Date.now() - scanningStart;
+                const percent = Math.min(100, (elapsed / HOLD_MS) * 100);
+                progressBar.style.width = percent + "%";
+
+                if (percent >= 100) {
+                  clearInterval(incomingTimer);
+
+                  state = "OPEN";
+                  setLight("green");
+
+                  progressWrap.style.opacity = 0;
+                  progressBar.style.width = "0%";
+                  document.getElementById("approachText").innerText = "";
+
+                  set(ref(database, "signal/state"), "OPEN");
+
+                  speak("Cool, hearty welcome to Traffic Apps");
+                }
+              }, 30);
+            }
+            break;
+          case "OPEN":
+            if (Date.now() - lastSeen > EXIT_DELAY) {
+              state = "IDLE";
+              setLight("red");
+            }
+            break;
         }
       }
 
@@ -676,6 +723,20 @@
         }, 400);
       }
 
+      document.getElementById("resetBtn").addEventListener("click", () => {
+        clearInterval(incomingTimer);
+        set(ref(database, "signal/state"), "LOCKED")
+          .then(() => console.log("WROTE LOCKED"))
+          .catch((e) => console.error("FAILED TO WRITE LOCKED", e));
+
+        // Also reset local UI
+        state = "IDLE";
+        setLight("red");
+        document.getElementById("approachText").innerText =
+          "Smile and wave your hands";
+        document.querySelector(".progress-wrap").style.opacity = 0;
+        document.getElementById("progressBar").style.width = "0%";
+      });
       document.getElementById("startBtn").addEventListener("click", start);
     </script>
   </body>
